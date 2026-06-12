@@ -8,32 +8,15 @@ import math  # For mathematical calculations (angles, distances)
 import re  # For text pattern matching
 from collections import deque  # For storing recent gesture history
 from pathlib import Path  # For handling file paths
-from flask import Flask, render_template, request, jsonify, send_from_directory, session, redirect, url_for, flash  # Web framework
+from flask import Flask, render_template, request, jsonify, send_from_directory  # Web framework
 from flask_socketio import SocketIO, emit  # For real-time communication with browser
-from werkzeug.security import generate_password_hash, check_password_hash
-import database
 
 # ============================================
 # APP SETUP - Initialize Flask web server
 # ============================================
 app = Flask(__name__)  # Create our web application
 app.config['SECRET_KEY'] = 'your_very_secret_key_!@#'  # Security key for sessions
-socketio = SocketIO(
-    app,
-    cors_allowed_origins="*",
-    async_mode='eventlet',
-    logger=False,
-    engineio_logger=False,
-    ping_timeout=60,
-    ping_interval=25,
-)  # Enable real-time communication
-
-database.init_db()  # Initialize SQLite Database
-
-# Context processor to make username available to all templates
-@app.context_processor
-def inject_user():
-    return dict(current_user=session.get('username'))
+socketio = SocketIO(app, cors_allowed_origins="*")  # Enable real-time communication
 
 # ============================================
 # DIRECTORY PATHS - Where our files are stored
@@ -83,76 +66,6 @@ ASPECT_RATIO_THRESHOLD = 1.25  # Ratio to distinguish A from C gesture
 # WEB ROUTES - Pages users can visit
 # ============================================
 
-@app.route('/register', methods=['GET', 'POST'])
-def register():
-    if request.method == 'POST':
-        username = request.form.get('username')
-        password = request.form.get('password')
-        if not username or not password:
-            flash('Username and Password are required')
-            return redirect(url_for('register'))
-        
-        hashed = generate_password_hash(password)
-        if database.create_user(username, hashed):
-            flash('Registration successful! Please log in.')
-            return redirect(url_for('login'))
-        else:
-            flash('Username already exists.')
-            return redirect(url_for('register'))
-    return render_template('register.html')
-
-@app.route('/login', methods=['GET', 'POST'])
-def login():
-    if request.method == 'POST':
-        username = request.form.get('username')
-        password = request.form.get('password')
-        user = database.get_user_by_username(username)
-        
-        if user and check_password_hash(user['password_hash'], password):
-            session['user_id'] = user['id']
-            session['username'] = user['username']
-            database.log_activity(user['id'], 'Login', 'User successfully logged in.')
-            return redirect(url_for('dashboard'))
-        else:
-            flash('Invalid username or password')
-            return redirect(url_for('login'))
-    return render_template('login.html')
-
-@app.route('/logout')
-def logout():
-    session.clear()
-    flash('Logged out successfully.')
-    return redirect(url_for('index'))
-
-@app.route('/dashboard')
-def dashboard():
-    if 'user_id' not in session:
-        return redirect(url_for('login'))
-    activities = database.get_user_activity(session['user_id'])
-    return render_template('dashboard.html', activities=activities)
-
-def log_user_activity(activity_name, details=''):
-    if 'user_id' in session:
-        database.log_activity(session['user_id'], activity_name, details)
-
-@app.route('/api/log_activity', methods=['POST'])
-def api_log_activity():
-    if 'user_id' in session:
-        data = request.json
-        if data and 'activity' in data and 'details' in data:
-            database.log_activity(session['user_id'], data['activity'], data['details'])
-            return jsonify({'status': 'success'})
-    return jsonify({'status': 'unauthorized'}), 401
-
-@app.route('/clear_history', methods=['POST'])
-def clear_history():
-    if 'user_id' not in session:
-        return redirect(url_for('login'))
-    
-    database.clear_user_activity(session['user_id'])
-    flash('Activity history cleared successfully!', 'success')
-    return redirect(url_for('dashboard'))
-
 @app.route('/')
 def index():
     """Home page - Main landing page with all features."""
@@ -161,7 +74,6 @@ def index():
 @app.route('/speech')
 def speech_page():
     """Speech page - Convert speech to text using microphone."""
-    log_user_activity('Opened Speech Tool', 'Viewed the speech to text page')
     return render_template('speech.html')
 
 @app.route('/braille', methods=['GET', 'POST'])
@@ -180,7 +92,6 @@ def braille_page():
         # OPTION 1: Convert regular text to Braille
         if 'text_to_braille' in request.form:
             text = request.form.get('text', '').upper()  # Get text and make it uppercase
-            log_user_activity('Used Braille Tool', f'Converted text to braille: "{text}"')
             original_text = text
             # Convert each character to Braille using our dictionary
             braille_translation = [BRAILLE_DICT.get(char, '') for char in text]
@@ -189,22 +100,10 @@ def braille_page():
         # OPTION 2: Convert Braille to regular text
         elif 'braille_to_text' in request.form:
             braille = request.form.get('braille', '')  # Get Braille input
-            log_user_activity('Used Braille Tool', f'Converted braille to text: "{braille}"')
             original_text = braille
-            
-            # Iterate through the string, handling the 2-char number prefix 
-            text_translation = []
-            i = 0
-            while i < len(braille):
-                char = braille[i]
-                # Check for number prefix '⠼'
-                if char == '⠼' and i + 1 < len(braille):
-                    symbol = char + braille[i+1]
-                    text_translation.append(TEXT_DICT.get(symbol, '?'))
-                    i += 2
-                else:
-                    text_translation.append(TEXT_DICT.get(char, '?'))
-                    i += 1
+            # Split by spaces and convert each Braille character back to text
+            braille_chars = braille.split(' ')
+            text_translation = [TEXT_DICT.get(char, '?') for char in braille_chars]
             translation = ''.join(text_translation)  # Join without spaces
 
     return render_template('braille.html', translation=translation, original_text=original_text)
@@ -213,7 +112,6 @@ def braille_page():
 @app.route('/learn-sign')
 def learn_sign_page():
     """Learn Sign Language page - Interactive lessons to learn ASL alphabet."""
-    log_user_activity('Learning', 'Started learning sign language')
     return render_template('learn-sign.html')
 
 
@@ -289,7 +187,6 @@ def test_svg_page():
 @app.route('/learn-braille')
 def learn_braille_page():
     """Learn Braille page - Interactive lessons to learn Braille alphabet."""
-    log_user_activity('Learning', 'Started learning braille')
     return render_template('learn-braille.html')
 
 
@@ -299,7 +196,6 @@ def sign_page():
     
     Uses your webcam to detect hand gestures and convert them to text.
     """
-    log_user_activity('Used Sign Tool', 'Opened sign to text recognition')
     return render_template('sign.html')
 
 
@@ -597,4 +493,4 @@ if __name__ == '__main__':
     
     # Start the Flask server with SocketIO support
     # debug=True means it will auto-reload when you change code
-    socketio.run(app, host='0.0.0.0', port=5000, debug=True)
+    socketio.run(app, debug=True)
